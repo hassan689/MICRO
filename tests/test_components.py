@@ -3,7 +3,6 @@
 import tempfile
 import unittest
 from pathlib import Path
-
 from components.circuit_map import (
     DEFAULT_BOM_PATH,
     DEFAULT_NETLIST_PATH,
@@ -14,8 +13,6 @@ from components.circuit_map import (
     parse_kicad_netlist,
     parse_sexpr,
 )
-
-
 class ComponentCircuitMapTests(unittest.TestCase):
     def test_parse_project_bom_and_netlist(self):
         bom = parse_bom_csv(DEFAULT_BOM_PATH)
@@ -23,11 +20,9 @@ class ComponentCircuitMapTests(unittest.TestCase):
         self.assertEqual(bom["U3"]["value"], "7805")
         self.assertEqual(bom["Q1"]["value"], "BC237")
         self.assertEqual(classify_reference("Q1"), "Transistor / MOSFET")
-
         netlist = parse_kicad_netlist(DEFAULT_NETLIST_PATH)
         self.assertEqual(len(netlist["components"]), 63)
         self.assertEqual(len(netlist["nets"]), 111)
-
         circuit_map = build_circuit_map(DEFAULT_BOM_PATH, DEFAULT_NETLIST_PATH)
         val = circuit_map["validation"]
         self.assertTrue(val["is_valid"])
@@ -42,12 +37,10 @@ class ComponentCircuitMapTests(unittest.TestCase):
         self.assertEqual(val["footprint_mismatches"], [])
         self.assertEqual(val["active_nets"], 34)
         self.assertEqual(val["unconnected_nets"], 77)
-
         q1 = next(c for c in circuit_map["components"] if c["reference"] == "Q1")
         self.assertEqual(q1["pin_count"], 3)
         pin_nets = {p["pin"]: p["net_name"] for p in q1["pins"]}
         self.assertEqual(pin_nets, {"1": "Net-(D11-K)", "2": "Net-(Q1-B)", "3": "GND"})
-
     def test_export_artifacts_and_detect_mismatches(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
