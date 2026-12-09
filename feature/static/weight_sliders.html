@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MICRO - Supplier ranking weights</title>
+<style>
+  :root { --bg:#fff; --fg:#0f172a; --muted:#64748b; --line:#cbd5e1; --card:#f8fafc; --accent:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f172a; --fg:#e2e8f0; --muted:#94a3b8; --line:#334155; --card:#1e293b; --accent:#60a5fa; } }
+  body { font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif; background:var(--bg); color:var(--fg); margin:0; padding:24px; max-width:900px; margin-inline:auto; }
+  h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:16px; margin:24px 0 8px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .slider { display:grid; grid-template-columns:110px 1fr 56px; gap:12px; align-items:center; margin:8px 0; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th,td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  .bar { height:8px; border-radius:4px; background:var(--accent); min-width:2px; }
+  .track { background:var(--line); border-radius:4px; width:100%; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:999px; color:#fff; font-size:12px; font-weight:600; }
+  .robust { background:var(--ok); } .moderate { background:var(--warn); } .sensitive { background:var(--bad); }
+  .flag { color:var(--warn); font-size:12px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font-size:14px; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--fg); border:1px solid var(--line); }
+  button:disabled { opacity:.6; cursor:wait; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .err { color:var(--bad); margin:8px 0; }
+  .wrap { overflow-x:auto; }
+</style>
+</head>
+<body>
+<h1>Supplier ranking weights</h1>
+<p class="muted">Move a slider and the other two adjust so the total stays at 100%. The ranking updates live.</p>
+
+<div class="card" id="sliders"></div>
+<div class="row">
+  <button id="btn-sens">Run sensitivity analysis</button>
+  <button id="btn-reset" class="secondary">Reset to 45 / 35 / 20</button>
+</div>
+<div id="status" class="err" role="alert"></div>
+
+<h2>Ranking</h2>
+<div class="wrap"><table id="rank"></table></div>
+
+<div id="sens" hidden>
+  <h2>Sensitivity analysis</h2>
+  <div class="card" id="sens-body"></div>
+</div>
+
+<script>
+const API = '';
+const KEYS = ['cost', 'performance', 'stock'];
+const DEFAULT = { cost: 45, performance: 35, stock: 20 };
+let w = { ...DEFAULT };
+let candidates = window.MICRO_CANDIDATES || [];
+let timer = null;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pct = v => (v * 100).toFixed(0) + '%';
+
+function setStatus(msg) { $('status').textContent = msg || ''; }
+
+async function post(path, body) {
+  const res = await fetch(API + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { const j = await res.json(); detail = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail); } catch (_) {}
+    throw new Error(`${res.status}: ${detail}`);
+  }
+  return res.json();
+}
+
+function weightsPayload() {
+  return { cost: w.cost / 100, performance: w.performance / 100, stock: w.stock / 100 };
+}
+
+function setWeight(key, value) {
+  value = Math.max(0, Math.min(100, Number(value)));
+  const others = KEYS.filter(k => k !== key);
+  const rest = 100 - value;
+  const sum = others.reduce((a, k) => a + w[k], 0);
+  others.forEach(k => { w[k] = sum > 0 ? (w[k] * rest) / sum : rest / others.length; });
+  w[key] = value;
+  renderSliders();
+  clearTimeout(timer);
+  timer = setTimeout(refreshRanking, 150);
+}
+
+function renderSliders() {
+  $('sliders').innerHTML = KEYS.map(k => `
+    <div class="slider">
+      <label for="s-${k}"><b>${k[0].toUpperCase() + k.slice(1)}</b></label>
+      <input id="s-${k}" type="range" min="0" max="100" step="1" value="${Math.round(w[k])}">
+      <span id="v-${k}">${Math.round(w[k])}%</span>
+    </div>`).join('');
+  KEYS.forEach(k => $('s-' + k).addEventListener('input', e => setWeight(k, e.target.value)));
+}
+
+async function refreshRanking() {
+  try {
+    setStatus('');
+    const data = await post('/api/ranking/custom', { candidates, weights: weightsPayload() });
+    $('rank').innerHTML = `
+      <tr><th>#</th><th>Part</th><th style="width:30%">Score</th><th>Price</th><th>Notes</th></tr>` +
+      data.ranking.map(r => `
+      <tr>
+        <td>${r.rank}</td><td><b>${esc(r.part)}</b></td>
+        <td><div class="track"><div class="bar" style="width:${Math.max(r.total_score, 1)}%"></div></div>
+            <span class="muted">${r.total_score.toFixed(1)} / 100</span></td>
+        <td>$${r.price_usd.toFixed(2)}</td>
+        <td class="flag">${esc(r.comment)}</td>
+      </tr>`).join('');
+  } catch (e) { setStatus('Ranking failed: ' + e.message); }
+}
+
+async function runSensitivity() {
+  const btn = $('btn-sens');
+  btn.disabled = true;
+  try {
+    setStatus('');
+    const r = await post('/api/ranking/sensitivity', { candidates, weights: weightsPayload() });
+    const bars = r.part_stats.map(s => `
+      <tr><td><b>${esc(s.part)}</b></td>
+        <td style="width:45%"><div class="track"><div class="bar" style="width:${s.win_share * 100}%"></div></div></td>
+        <td>${pct(s.win_share)}</td><td>#${s.min_rank} to #${s.max_rank}</td><td>${s.mean_rank.toFixed(2)}</td></tr>`).join('');
+    const bps = r.breakpoints.length
+      ? '<ul>' + r.breakpoints.map(b =>
+          `<li>Raising <b>${esc(b.criterion)}</b> weight to ${pct(b.at_weight)} changes the winner from ${esc(b.from_part)} to <b>${esc(b.to_part)}</b>.</li>`).join('') + '</ul>'
+      : '<p class="muted">No single weight, moved on its own from 0% to 100%, changes the winner.</p>';
+    const flip = r.nearest_flip
+      ? `<p>Smallest change that flips the winner: move about <b>${pct(r.nearest_flip.weight_moved)}</b> of the total weight (new winner: <b>${esc(r.nearest_flip.winner)}</b>).</p>` : '';
+    const pure = Object.entries(r.pure_criterion_winners).map(([k, v]) => `${esc(k)}: <b>${esc(v)}</b>`).join(' &nbsp;|&nbsp; ');
+
+    $('sens-body').innerHTML = `
+      <p><span class="badge ${esc(r.robustness)}">${esc(r.robustness.toUpperCase())}</span></p>
+      <p>${esc(r.summary)}</p>
+      <table><tr><th>Part</th><th>Share of weight combinations where it is #1</th><th></th><th>Rank range</th><th>Mean rank</th></tr>${bars}</table>
+      <h3 style="font-size:14px;margin:16px 0 4px">If only one criterion counted</h3><p>${pure}</p>
+      <h3 style="font-size:14px;margin:16px 0 4px">Crossover points</h3>${bps}${flip}`;
+    $('sens').hidden = false;
+    $('sens').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) { setStatus('Sensitivity analysis failed: ' + e.message); }
+  finally { btn.disabled = false; }
+}
+
+$('btn-sens').addEventListener('click', runSensitivity);
+$('btn-reset').addEventListener('click', () => { w = { ...DEFAULT }; renderSliders(); refreshRanking(); });
+
+(async function init() {
+  renderSliders();
+  try {
+    if (!candidates.length) {
+      const res = await fetch(API + '/api/ranking/sample');
+      candidates = (await res.json()).candidates;
+    }
+    await refreshRanking();
+  } catch (e) { setStatus('Could not load candidates: ' + e.message); }
+})();
+</script>
+</body>
+</html>
